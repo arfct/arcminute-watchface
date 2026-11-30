@@ -94,6 +94,14 @@ static bool s_thick_hand = false;
 static bool s_face_clear = true;
 static int s_dial_style = 0;
 static GFont s_large_numeral_font;
+static bool s_show_minute = false;
+
+// Font of the classic dial's hour numerals, also used for the minute.
+#if PBL_DISPLAY_WIDTH == 260
+#define CLASSIC_NUMERAL_FONT FONT_KEY_BITHAM_42_LIGHT
+#else
+#define CLASSIC_NUMERAL_FONT FONT_KEY_BITHAM_34_MEDIUM_NUMBERS
+#endif
 
 static GColor background_color() {
   return s_background_color;
@@ -187,6 +195,51 @@ static void battery_handler(BatteryChargeState charge_state)
   text_layer_set_text(s_battery_layer, s_battery_buffer);
 }
 
+// Rect for the minute text, along the hand just past its tip and clear of the dial.
+// *box gets the visible digits (without the font's space above them).
+static GRect minute_rect(GRect dial, int32_t angle, GRect *box)
+{
+  GFont font = fonts_get_system_font(CLASSIC_NUMERAL_FONT);
+  GSize size = graphics_text_layout_get_content_size("00", font, GRect(0, 0, 300, 300),
+                                                     GTextOverflowModeFill, GTextAlignmentCenter);
+  const int16_t top = size.h * 27 / 100;
+  const int16_t h = size.h - top;
+  const int32_t cx = dial.origin.x + dial.size.w / 2, cy = dial.origin.y + dial.size.h / 2;
+  const int32_t clear = dial.size.w / 2 + PBL_IF_ROUND_ELSE(14, 10);
+  GPoint tip = gpoint_from_polar(dial, GOvalScaleModeFitCircle, angle);
+  // Slide out along the hand until the box's nearest point to the dial centre clears the rim.
+  for (int32_t d = 0; d < 300; d++)
+  {
+    int16_t x = tip.x + d * sin_lookup(angle) / TRIG_MAX_RATIO - size.w / 2;
+    int16_t y = tip.y - d * cos_lookup(angle) / TRIG_MAX_RATIO - h / 2;
+    *box = GRect(x, y, size.w, h);
+    int32_t nx = cx < x ? x : (cx > x + size.w ? x + size.w : cx);
+    int32_t ny = cy < y ? y : (cy > y + h ? y + h : cy);
+    if ((nx - cx) * (nx - cx) + (ny - cy) * (ny - cy) >= clear * clear)
+      break;
+  }
+  // Extra height: Bitham draws nothing when the rect is exactly the content height.
+  return GRect(box->origin.x, box->origin.y - top, size.w, size.h + 8);
+}
+
+static bool minute_on_screen(GRect b, GRect screen)
+{
+  const int16_t m = 3;
+#if defined(PBL_ROUND)
+  const int32_t r = screen.size.w / 2 - m, cx = screen.size.w / 2, cy = screen.size.h / 2;
+  for (int i = 0; i < 4; i++) {
+    int32_t dx = (i & 1 ? b.origin.x + b.size.w : b.origin.x) - cx;
+    int32_t dy = (i & 2 ? b.origin.y + b.size.h : b.origin.y) - cy;
+    if (dx * dx + dy * dy > r * r)
+      return false;
+  }
+  return true;
+#else
+  return b.origin.x >= m && b.origin.y >= m &&
+         b.origin.x + b.size.w <= screen.size.w - m && b.origin.y + b.size.h <= screen.size.h - m;
+#endif
+}
+
 static void update_frame_location()
 {
   time_t temp = time(NULL);
@@ -200,10 +253,21 @@ static void update_frame_location()
   GRect frame = layer_get_frame(s_face_layer);
   GRect frame2 = layer_get_frame(s_hand_layer);
 
-  GPoint origin = gpoint_from_polar(grect_inset(frame2, GEdgeInsets(-s_orbit_inset)), GOvalScaleModeFitCircle, DEG_TO_TRIGANGLE(angle + 180));
-  frame.origin = origin;
-  frame.origin.x -= frame.size.w / 2;
-  frame.origin.y -= frame.size.h / 2;
+  // With the minute shown, push the dial out until the minute fits on screen.
+  for (int16_t inset = s_orbit_inset;; inset++)
+  {
+    GPoint origin = gpoint_from_polar(grect_inset(frame2, GEdgeInsets(-inset)), GOvalScaleModeFitCircle, DEG_TO_TRIGANGLE(angle + 180));
+    frame.origin = origin;
+    frame.origin.x -= frame.size.w / 2;
+    frame.origin.y -= frame.size.h / 2;
+
+    GRect box;
+    if (!s_show_minute || inset > s_orbit_inset + frame2.size.h)
+      break;
+    minute_rect(frame, DEG_TO_TRIGANGLE(angle), &box);
+    if (minute_on_screen(box, frame2))
+      break;
+  }
 
   layer_set_frame(s_face_layer, frame);
 }
@@ -247,6 +311,17 @@ static void my_hand_draw(Layer *layer, GContext *ctx)
   graphics_context_set_stroke_color(ctx, hand_color());
   graphics_context_set_stroke_width(ctx, stroke_width);
   graphics_draw_line(ctx, center, end_point);
+
+  if (s_show_minute)
+  {
+    static char buf[3];
+    snprintf(buf, sizeof(buf), "%02d", bmin);
+    GRect box;
+    graphics_context_set_text_color(ctx, color_is_light(background_color()) ? GColorBlack : GColorWhite);
+    graphics_draw_text(ctx, buf, fonts_get_system_font(CLASSIC_NUMERAL_FONT),
+                       minute_rect(face_frame, DEG_TO_TRIGANGLE(angle), &box),
+                       GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+  }
 }
 
 static void my_face_draw(Layer *layer, GContext *ctx)
@@ -303,13 +378,7 @@ static void my_face_draw(Layer *layer, GContext *ctx)
     snprintf(buf, sizeof(buf), "%d", label);
     GFont number_font = large_numerals
         ? s_large_numeral_font
-        : fonts_get_system_font(
-#if PBL_DISPLAY_WIDTH == 260
-              FONT_KEY_BITHAM_42_LIGHT
-#else
-              FONT_KEY_BITHAM_34_MEDIUM_NUMBERS
-#endif
-          );
+        : fonts_get_system_font(CLASSIC_NUMERAL_FONT);
     GRect meas_rect = GRect(0, 0, bounds.size.w, bounds.size.h);
     GSize size = graphics_text_layout_get_content_size(buf, number_font, meas_rect,
                                                        GTextOverflowModeFill, GTextAlignmentCenter);
@@ -472,6 +541,14 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
     persist_write_bool(10, s_thick_hand);
   }
 
+  Tuple *show_minute_tuple = dict_find(iterator, MESSAGE_KEY_SHOW_MINUTE);
+  if (show_minute_tuple)
+  {
+    s_show_minute = show_minute_tuple->value->int32 != 0;
+    persist_write_bool(11, s_show_minute);
+    update_frame_location();
+  }
+
   window_set_background_color(s_main_window, background_color());
   layer_mark_dirty(s_face_layer);
   layer_mark_dirty(s_hand_layer);
@@ -520,6 +597,7 @@ static void init()
   s_face_clear = persist_exists(8) ? persist_read_bool(8) : true;
   s_dial_style = persist_exists(9) ? persist_read_int(9) : 1;
   s_thick_hand = persist_exists(10) ? persist_read_bool(10) : false;
+  s_show_minute = persist_exists(11) ? persist_read_bool(11) : false;
 
   s_large_numeral_font = fonts_load_custom_font(resource_get_handle(
 #if PBL_DISPLAY_WIDTH >= 200
