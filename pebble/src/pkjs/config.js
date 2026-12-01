@@ -56,11 +56,16 @@ module.exports = [
         "defaultValue": false
       },
       {
-        "type": "toggle",
+        "type": "select",
         "messageKey": "SHOW_MINUTE",
         "label": "Show minute",
-        "description": "Shows the minute just past the tip of the hand.",
-        "defaultValue": false
+        "description": "Shows the minute just past the tip of the hand. On shake: flick your wrist to show it for 30 seconds.",
+        "defaultValue": 0,
+        "options": [
+          { "label": "Off", "value": 0 },
+          { "label": "Always", "value": 1 },
+          { "label": "On shake", "value": 2 }
+        ]
       }
     ]
   },

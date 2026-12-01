@@ -35,7 +35,7 @@ Pebble.addEventListener('webviewclosed', function(e) {
     dict.THICK_HAND = valueOf(settings.THICK_HAND) ? 1 : 0;
   }
   if (settings.SHOW_MINUTE !== undefined) {
-    dict.SHOW_MINUTE = valueOf(settings.SHOW_MINUTE) ? 1 : 0;
+    dict.SHOW_MINUTE = parseInt(valueOf(settings.SHOW_MINUTE), 10) || 0;
   }
 
   Pebble.sendAppMessage(dict);

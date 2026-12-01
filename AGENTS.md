@@ -54,7 +54,7 @@ Settings are sent from the phone JS layer to the watch via `Pebble.sendAppMessag
 | `FACE_CLEAR` | 10003 | 8 | Transparent face toggle |
 | `DIAL_STYLE` | 10004 | 9 | 0 = classic, 1 = large numerals |
 | `THICK_HAND` | 10005 | 10 | Draws the hand one pixel wider |
-| `SHOW_MINUTE` | 10006 | 11 | Shows the minute past the hand tip, in the classic numeral font |
+| `SHOW_MINUTE` | 10006 | 11 | Minute past the hand tip, in the classic numeral font: 0 = off, 1 = always, 2 = on shake (wrist flick shows it for 30 s) |
 
 To send a setting to a running emulator:
 ```

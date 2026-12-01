@@ -94,7 +94,18 @@ static bool s_thick_hand = false;
 static bool s_face_clear = true;
 static int s_dial_style = 0;
 static GFont s_large_numeral_font;
-static bool s_show_minute = false;
+#define MINUTE_OFF 0
+#define MINUTE_ALWAYS 1
+#define MINUTE_ON_SHAKE 2
+static int s_show_minute = MINUTE_OFF;
+// How many minute digits are drawn (0-2). On shake they step towards s_minute_target one
+// digit at a time, so the minute types in and erases out.
+static int s_minute_chars = 0;
+static int s_minute_target = 0;
+static AppTimer *s_minute_step_timer;
+static AppTimer *s_minute_hide_timer;
+#define MINUTE_SHOWN_MS 30000
+#define MINUTE_STEP_MS 120
 
 // Font of the classic dial's hour numerals, also used for the minute.
 #if PBL_DISPLAY_WIDTH == 260
@@ -200,7 +211,7 @@ static void battery_handler(BatteryChargeState charge_state)
 static GRect minute_rect(GRect dial, int32_t angle, GRect *box)
 {
   GFont font = fonts_get_system_font(CLASSIC_NUMERAL_FONT);
-  GSize size = graphics_text_layout_get_content_size("00", font, GRect(0, 0, 300, 300),
+  GSize size = graphics_text_layout_get_content_size(s_minute_chars == 1 ? "0" : "00", font, GRect(0, 0, 300, 300),
                                                      GTextOverflowModeFill, GTextAlignmentCenter);
   const int16_t top = size.h * 27 / 100;
   const int16_t h = size.h - top;
@@ -262,7 +273,7 @@ static void update_frame_location()
     frame.origin.y -= frame.size.h / 2;
 
     GRect box;
-    if (!s_show_minute || inset > s_orbit_inset + frame2.size.h)
+    if (!s_minute_chars || inset > s_orbit_inset + frame2.size.h)
       break;
     minute_rect(frame, DEG_TO_TRIGANGLE(angle), &box);
     if (minute_on_screen(box, frame2))
@@ -277,6 +288,55 @@ static void tick_handler(struct tm *tick_time, TimeUnits units_changed)
   update_time();
   layer_mark_dirty(s_hand_layer);
   update_frame_location();
+}
+
+static void minute_step(void *data)
+{
+  s_minute_step_timer = NULL;
+  s_minute_chars += s_minute_chars < s_minute_target ? 1 : -1;
+  update_frame_location();
+  layer_mark_dirty(s_hand_layer);
+  if (s_minute_chars != s_minute_target)
+    s_minute_step_timer = app_timer_register(MINUTE_STEP_MS, minute_step, NULL);
+}
+
+static void minute_animate_to(int target)
+{
+  s_minute_target = target;
+  if (s_minute_chars == target && s_minute_step_timer) {
+    app_timer_cancel(s_minute_step_timer);
+    s_minute_step_timer = NULL;
+  }
+  if (!s_minute_step_timer && s_minute_chars != target)
+    s_minute_step_timer = app_timer_register(MINUTE_STEP_MS, minute_step, NULL);
+}
+
+static void minute_hide(void *data)
+{
+  s_minute_hide_timer = NULL;
+  minute_animate_to(0);
+}
+
+// accel_tap_service is the accelerometer's own tap/flick interrupt: no samples are streamed to
+// the app, so the only idle cost is the firmware's own shake detection. Another shake while shown restarts the 30 s.
+static void accel_tap_handler(AccelAxisType axis, int32_t direction)
+{
+  minute_animate_to(2);
+  // reschedule fails if the hide is already queued; then start a fresh timer instead.
+  if (!s_minute_hide_timer || !app_timer_reschedule(s_minute_hide_timer, MINUTE_SHOWN_MS))
+    s_minute_hide_timer = app_timer_register(MINUTE_SHOWN_MS, minute_hide, NULL);
+}
+
+static void apply_show_minute(void)
+{
+  if (s_minute_hide_timer) app_timer_cancel(s_minute_hide_timer);
+  if (s_minute_step_timer) app_timer_cancel(s_minute_step_timer);
+  s_minute_hide_timer = s_minute_step_timer = NULL;
+  s_minute_chars = s_minute_target = s_show_minute == MINUTE_ALWAYS ? 2 : 0;
+  if (s_show_minute == MINUTE_ON_SHAKE)
+    accel_tap_service_subscribe(accel_tap_handler);
+  else
+    accel_tap_service_unsubscribe();
 }
 
 static void my_hand_draw(Layer *layer, GContext *ctx)
@@ -312,10 +372,11 @@ static void my_hand_draw(Layer *layer, GContext *ctx)
   graphics_context_set_stroke_width(ctx, stroke_width);
   graphics_draw_line(ctx, center, end_point);
 
-  if (s_show_minute)
+  if (s_minute_chars)
   {
     static char buf[3];
     snprintf(buf, sizeof(buf), "%02d", bmin);
+    buf[s_minute_chars] = '\0';
     GRect box;
     graphics_context_set_text_color(ctx, color_is_light(background_color()) ? GColorBlack : GColorWhite);
     graphics_draw_text(ctx, buf, fonts_get_system_font(CLASSIC_NUMERAL_FONT),
@@ -544,9 +605,15 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
   Tuple *show_minute_tuple = dict_find(iterator, MESSAGE_KEY_SHOW_MINUTE);
   if (show_minute_tuple)
   {
-    s_show_minute = show_minute_tuple->value->int32 != 0;
-    persist_write_bool(11, s_show_minute);
-    update_frame_location();
+    int32_t mode = show_minute_tuple->value->int32;
+    mode = (mode == MINUTE_ALWAYS || mode == MINUTE_ON_SHAKE) ? mode : MINUTE_OFF;
+    // Clay resends every setting on save; only reapply when this one changed.
+    if (mode != s_show_minute) {
+      s_show_minute = mode;
+      persist_write_int(11, s_show_minute);
+      apply_show_minute();
+      update_frame_location();
+    }
   }
 
   window_set_background_color(s_main_window, background_color());
@@ -597,7 +664,7 @@ static void init()
   s_face_clear = persist_exists(8) ? persist_read_bool(8) : true;
   s_dial_style = persist_exists(9) ? persist_read_int(9) : 1;
   s_thick_hand = persist_exists(10) ? persist_read_bool(10) : false;
-  s_show_minute = persist_exists(11) ? persist_read_bool(11) : false;
+  s_show_minute = persist_exists(11) ? persist_read_int(11) : MINUTE_OFF;
 
   s_large_numeral_font = fonts_load_custom_font(resource_get_handle(
 #if PBL_DISPLAY_WIDTH >= 200
@@ -625,6 +692,8 @@ static void init()
 
   // Register with TickTimerService
   tick_timer_service_subscribe(MINUTE_UNIT, tick_handler);
+  apply_show_minute();
+  update_frame_location();
   battery_state_service_subscribe(battery_handler);
 
   // Register callbacks for AppMessage
