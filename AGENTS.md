@@ -87,12 +87,26 @@ other — an earlier version of this file conflated them.
 | API host | `appstore-api.repebble.com` | `appstore-api.rebble.io` |
 | App id | `72fb25c0fe5544428d71d221` | `68937d18f7ca35000951da1b` |
 | Title | "Arcminute" (was "Chronology") | "Arcminute" (was "Chronology 2") |
-| Live version (2026-09-07) | **2.5.0** | **2.5.0** |
+| Live version (2026-11-30) | **2.6.0** | **2.6.0** |
 
-RePebble carries the full release history (2.0 → 2.5.0). Rebble was stranded
+RePebble carries the full release history (2.0 → 2.6.0). Rebble was stranded
 at 2.0 — four platforms, `INVERT_COLORS` as its only setting — until 2.5.0
 brought it level on 2026-09-07. Store *metadata* on both sites claims platform
 support independently of what the binary targets, so never trust it.
+
+#### Publishing from CI (RePebble only)
+
+`.github/workflows/pebble-publish.yml`, adapted from
+[coredevices/pebble-apps](https://github.com/coredevices/pebble-apps), publishes
+to RePebble on every push to `main` that touches `pebble/`, whenever
+`pebble/package.json`'s `version` is not in the store yet. It signs in with the
+workflow's GitHub OIDC token (audience `https://appstore-api.repebble.com`), so
+no secret is stored. A change to `pebble/` that leaves the version unchanged
+fails the run instead of publishing. Release notes are the `## <version>`
+section of `pebble/CHANGELOG.md` when that file exists, else the subject of the
+last commit that touched `pebble/package.json`. `pebble-check.yml` builds every
+pull request that touches `pebble/` and warns about a missing bump. Rebble is
+still published by hand from its dev portal.
 
 Shared facts: App UUID `6ed35b3b-813b-402c-b3ed-c7d0146f70ec`, author Artifact.
 The UUID must match for a release to update the existing listing instead of
