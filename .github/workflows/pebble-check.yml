@@ -1,0 +1,53 @@
+name: Check Pebble
+
+on:
+  pull_request:
+    paths: ['pebble/**', '.github/workflows/pebble-*.yml']
+
+permissions:
+  contents: read
+
+# Builds the watchface as pebble-publish.yml will on merge, and warns when a change to pebble/ leaves the
+# version unbumped. Adapted from coredevices/pebble-apps check.yml. It mints no App Store token, so it is
+# safe to run on pull requests from forks.
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Version bump
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          base_version=$(git show "$BASE:pebble/package.json" | jq -r .version)
+          version=$(jq -r .version pebble/package.json)
+          if ! git diff --quiet "$BASE"...HEAD -- pebble ':(exclude)**/*.md' && [ "$base_version" = "$version" ]; then
+            echo "::warning::pebble/ changed without a package.json version bump; pebble-publish.yml will refuse it on merge"
+          fi
+          echo "version $base_version -> $version"
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install Pebble SDK
+        run: |
+          pipx install uv  # pebble-tool 5.1+ builds the SDK's venv with uv
+          pipx install pebble-tool
+          pebble sdk install latest
+
+      - name: Build
+        working-directory: pebble
+        run: |
+          npm ci
+          pebble build
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: arcminute-pbw
+          path: pebble/build/pebble.pbw
+          retention-days: 7

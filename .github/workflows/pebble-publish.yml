@@ -1,0 +1,153 @@
+name: Publish Pebble
+
+on:
+  push:
+    branches: [main]
+    paths: ['pebble/**', '.github/workflows/pebble-*.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: publish-pebble
+  cancel-in-progress: false
+
+env:
+  API_BASE: https://appstore-api.repebble.com
+  UUID: 6ed35b3b-813b-402c-b3ed-c7d0146f70ec
+
+permissions: {}
+
+# Publishes pebble/ to the RePebble App Store whenever its package.json version is not there yet.
+# Adapted from coredevices/pebble-apps publish.yml. The store accepts this repo's GitHub OIDC token, so no
+# secret is stored. Only plan and publish may mint a store token; they run nothing but curl and jq. The
+# build, which runs npm dependencies, has no id-token permission.
+# Rebble (appstore-api.rebble.io) is a separate store and is not covered here.
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      version: ${{ steps.plan.outputs.version }}
+      app_id: ${{ steps.plan.outputs.app_id }}
+      notes: ${{ steps.plan.outputs.notes }}
+      unbumped: ${{ steps.plan.outputs.unbumped }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Is this version in the store?
+        id: plan
+        env:
+          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: |
+          set -euo pipefail
+          token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$API_BASE" | jq -r .value)
+          echo "::add-mask::$token"
+          curl -fsS -H "Authorization: Bearer $token" "$API_BASE/api/v1/developer/me" > /tmp/me.json
+          version=$(jq -r .version pebble/package.json)
+          app=$(jq -c --arg u "$UUID" '.apps[] | select((.app_uuid // "") | ascii_downcase == $u)' /tmp/me.json)
+          if [ -z "$app" ]; then
+            echo "::error::$UUID is not among this account's apps in the store"
+            exit 1
+          fi
+          {
+            echo "version=$version"
+            echo "app_id=$(jq -r .app_id <<<"$app")"
+          } >> "$GITHUB_OUTPUT"
+          if jq -e --arg v "$version" '.versions | index($v)' <<<"$app" >/dev/null; then
+            echo "$version already published"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            if [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] \
+              && ! git diff --quiet "$BEFORE" HEAD -- pebble ':(exclude)**/*.md' \
+              && [ "$(git show "$BEFORE:pebble/package.json" | jq -r .version)" = "$version" ]; then
+              echo "unbumped=true" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+          notes=$(git log -1 --format=%s -- pebble/package.json)
+          if [ -f pebble/CHANGELOG.md ]; then
+            section=$(awk -v h="## $version" '$0 == h { f = 1; next } /^## / { f = 0 } f && NF' pebble/CHANGELOG.md)
+            if [ -n "$section" ]; then notes=$section; else echo "::warning::pebble/CHANGELOG.md has no ## $version section"; fi
+          fi
+          echo "$version to publish: $notes"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "notes<<NOTES_EOF"
+            echo "$notes"
+            echo "NOTES_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+  require-version-bump:
+    needs: plan
+    if: needs.plan.outputs.unbumped == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: A change to pebble/ must bump its version
+        run: |
+          echo "::error::pebble/ changed without a package.json version bump, so it was not published; bump the version to release it"
+          exit 1
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install Pebble SDK
+        run: |
+          pipx install uv  # pebble-tool 5.1+ builds the SDK's venv with uv
+          pipx install pebble-tool
+          pebble sdk install latest
+
+      - name: Build
+        working-directory: pebble
+        run: |
+          npm ci
+          pebble build
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: arcminute-pbw
+          path: pebble/build/pebble.pbw
+          retention-days: 30
+
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: arcminute-pbw
+          path: dist
+
+      - name: Publish
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          APP_ID: ${{ needs.plan.outputs.app_id }}
+          NOTES: ${{ needs.plan.outputs.notes }}
+        run: |
+          set -euo pipefail
+          [[ $APP_ID =~ ^[A-Za-z0-9]+$ ]] || { echo "bad app id $APP_ID"; exit 1; }
+          token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$API_BASE" | jq -r .value)
+          echo "::add-mask::$token"
+          curl -fsS -H "Authorization: Bearer $token" \
+            --form-string "version=$VERSION" \
+            --form-string "releaseNotes=$NOTES" \
+            --form-string isPublished=true \
+            -F "pbwFile=@dist/pebble.pbw;type=application/octet-stream" \
+            "$API_BASE/api/dashboard/apps/$APP_ID/releases"
+          echo
