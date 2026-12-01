@@ -1,7 +1,7 @@
 {
   "name": "Arcminute",
   "author": "Artifact",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "keywords": [
     "pebble-watchface"
   ],
@@ -40,7 +40,8 @@
       "HAND_HEX",
       "FACE_CLEAR",
       "DIAL_STYLE",
-      "THICK_HAND"
+      "THICK_HAND",
+      "SHOW_MINUTE"
     ],
     "resources": {
       "media": [

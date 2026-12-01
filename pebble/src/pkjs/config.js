@@ -54,6 +54,13 @@ module.exports = [
         "label": "Thick hand",
         "description": "Draws the hand one pixel wider.",
         "defaultValue": false
+      },
+      {
+        "type": "toggle",
+        "messageKey": "SHOW_MINUTE",
+        "label": "Show minute",
+        "description": "Shows the minute just past the tip of the hand.",
+        "defaultValue": false
       }
     ]
   },
