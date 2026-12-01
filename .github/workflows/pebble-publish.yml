@@ -17,16 +17,16 @@ env:
 permissions: {}
 
 # Publishes pebble/ to the RePebble App Store whenever its package.json version is not there yet.
-# Adapted from coredevices/pebble-apps publish.yml. The store accepts this repo's GitHub OIDC token, so no
-# secret is stored. Only plan and publish may mint a store token; they run nothing but curl and jq. The
-# build, which runs npm dependencies, has no id-token permission.
+# Adapted from coredevices/pebble-apps publish.yml. The store refuses this repo's GitHub OIDC token (401), so
+# plan and publish sign in by exchanging the REPEBBLE_REFRESH_TOKEN secret, from `pebble login` as the account
+# that owns the listing, for a one-hour Firebase ID token, as pebble-tool does. Only plan and publish see the
+# secrets; they run nothing but curl and jq. The build, which runs npm dependencies, gets none.
 # Rebble (appstore-api.rebble.io) is a separate store and is not covered here.
 jobs:
   plan:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
     outputs:
       publish: ${{ steps.plan.outputs.publish }}
       version: ${{ steps.plan.outputs.version }}
@@ -42,10 +42,12 @@ jobs:
         id: plan
         env:
           BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+          REFRESH_TOKEN: ${{ secrets.REPEBBLE_REFRESH_TOKEN }}
+          FIREBASE_API_KEY: ${{ secrets.REPEBBLE_FIREBASE_API_KEY }}
         run: |
           set -euo pipefail
-          token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$API_BASE" | jq -r .value)
+          token=$(curl -fsS "https://securetoken.googleapis.com/v1/token?key=$FIREBASE_API_KEY" \
+            --data-urlencode grant_type=refresh_token --data-urlencode "refresh_token=$REFRESH_TOKEN" | jq -r .id_token)
           echo "::add-mask::$token"
           curl -fsS -H "Authorization: Bearer $token" "$API_BASE/api/v1/developer/me" > /tmp/me.json
           version=$(jq -r .version pebble/package.json)
@@ -125,8 +127,7 @@ jobs:
   publish:
     needs: [plan, build]
     runs-on: ubuntu-latest
-    permissions:
-      id-token: write
+    permissions: {}
     steps:
       - uses: actions/download-artifact@v7
         with:
@@ -138,11 +139,13 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
           APP_ID: ${{ needs.plan.outputs.app_id }}
           NOTES: ${{ needs.plan.outputs.notes }}
+          REFRESH_TOKEN: ${{ secrets.REPEBBLE_REFRESH_TOKEN }}
+          FIREBASE_API_KEY: ${{ secrets.REPEBBLE_FIREBASE_API_KEY }}
         run: |
           set -euo pipefail
           [[ $APP_ID =~ ^[A-Za-z0-9]+$ ]] || { echo "bad app id $APP_ID"; exit 1; }
-          token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$API_BASE" | jq -r .value)
+          token=$(curl -fsS "https://securetoken.googleapis.com/v1/token?key=$FIREBASE_API_KEY" \
+            --data-urlencode grant_type=refresh_token --data-urlencode "refresh_token=$REFRESH_TOKEN" | jq -r .id_token)
           echo "::add-mask::$token"
           curl -fsS -H "Authorization: Bearer $token" \
             --form-string "version=$VERSION" \
