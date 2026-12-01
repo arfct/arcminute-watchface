@@ -99,9 +99,17 @@ support independently of what the binary targets, so never trust it.
 `.github/workflows/pebble-publish.yml`, adapted from
 [coredevices/pebble-apps](https://github.com/coredevices/pebble-apps), publishes
 to RePebble on every push to `main` that touches `pebble/`, whenever
-`pebble/package.json`'s `version` is not in the store yet. It signs in with the
-workflow's GitHub OIDC token (audience `https://appstore-api.repebble.com`), so
-no secret is stored. A change to `pebble/` that leaves the version unchanged
+`pebble/package.json`'s `version` is not in the store yet. RePebble refuses this
+repo's GitHub OIDC token (401), so the workflow signs in with two repo secrets
+taken from `pebble login` on the account that owns the listing:
+`REPEBBLE_REFRESH_TOKEN` and `REPEBBLE_FIREBASE_API_KEY`, the `refresh_token`
+and `firebase_api_key` fields of `~/Library/Application Support/Pebble
+SDK/oauth_firebase/firebase_oauth_storage.json`. Each run trades them at
+`securetoken.googleapis.com` for a one-hour ID token. The refresh token acts for
+that whole developer account; if publishing starts failing at sign-in, log in
+again and reset the secret with
+`plutil -extract refresh_token raw -o - <file> | tr -d '\n' | gh secret set REPEBBLE_REFRESH_TOKEN`.
+A change to `pebble/` that leaves the version unchanged
 fails the run instead of publishing. Release notes are the `## <version>`
 section of `pebble/CHANGELOG.md` when that file exists, else the subject of the
 last commit that touched `pebble/package.json`. `pebble-check.yml` builds every
